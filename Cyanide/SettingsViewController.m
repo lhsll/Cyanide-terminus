@@ -3630,14 +3630,10 @@ static BOOL settings_ensure_springboard_remote_call_locked(void)
             NSString *eneTarget = @"Surge-iOS-NE";
             log_user("[SESSION] ENE probe: opening Duo session to %s instead of SpringBoard\n",
                      eneTarget.UTF8String);
-            if (verboseDuo) {
-                started = TerminusDuoGeneralSessionStartForProcessWithLogger(eneTarget,
-                    ^(NSString *line) {
-                        if (line.length) log_user("%s\n", line.UTF8String);
-                    }, &duoError);
-            } else {
-                started = TerminusDuoGeneralSessionStartForProcessWithLogger(eneTarget, nil, &duoError);
-            }
+            started = TerminusDuoGeneralSessionStartForProcessWithLogger(eneTarget,
+                ^(NSString *line) {
+                    if (line.length) log_user("%s\n", line.UTF8String);
+                }, &duoError);
         }
 #else
         if (verboseDuo) {

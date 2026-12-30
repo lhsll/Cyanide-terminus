@@ -12298,7 +12298,12 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
     RCLog(logger, @"RC DUO INJECT ast=0x%x code=0x%016llx state=issued",
           RCASTGuard, guardCode);
 
-    if (!RCWaitException(exceptionPort, &firstException, 10000,
+#ifdef ENE_DUO_TARGET_SURGE_NE_NONMAIN
+    const mach_msg_timeout_t eneFirstGuardWaitMs = 30000;
+#else
+    const mach_msg_timeout_t eneFirstGuardWaitMs = 10000;
+#endif
+    if (!RCWaitException(exceptionPort, &firstException, eneFirstGuardWaitMs,
                          &operationError, @"SpringBoard EXC_GUARD")) {
         goto cleanup;
     }
@@ -12786,7 +12791,12 @@ static void *RCDuoGeneralThreadMain(void *argument) {
     /* Match the proven one-shot path and target the process's first/main
      * thread. The non-main second-thread target is the path that failed at
      * the post-wake trigger. */
-    BOOL ok = RCRunDuoRemoteCall(NO, NO, NO, YES, NO,
+#ifdef ENE_DUO_TARGET_SURGE_NE_NONMAIN
+    BOOL eneTargetNonMain = YES;
+#else
+    BOOL eneTargetNonMain = NO;
+#endif
+    BOOL ok = RCRunDuoRemoteCall(NO, NO, NO, YES, eneTargetNonMain,
                                  gRCDuoGeneral.targetProcessName, nil, NULL,
                                  gRCDuoGeneralLogger, &error);
 

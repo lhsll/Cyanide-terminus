@@ -16,7 +16,7 @@ jobs:
           ls /Applications | grep -i xcode || true
       - name: Build unsigned IPA
         env:
-          CY_EXTRA_DEFS: ENE_DUO_TARGET_SURGE_NE=1
+          CY_EXTRA_DEFS: ENE_DUO_TARGET_SURGE_NE=1 ENE_DUO_TARGET_SURGE_NE_NONMAIN=1
         run: |
           chmod +x scripts/build.sh
           ./scripts/build.sh
