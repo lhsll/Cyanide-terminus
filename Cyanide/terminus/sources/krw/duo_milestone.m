@@ -1724,10 +1724,17 @@ static BOOL RCVerifyLiveSpringBoardIdentity(
  * passed without a check-in and SpringBoard was killed.
  */
 enum {
+#ifdef ENE_DUO_TARGET_SURGE_NE_NONMAIN
+    RCDuoHoldBudgetSeconds = 300,
+    RCDuoHoldReleaseSeconds = 3,
+    RCDuoHoldReleaseTries = 3,
+    RCDuoHoldLimitSeconds = 900,
+#else
     RCDuoHoldBudgetSeconds = 12,
     RCDuoHoldReleaseSeconds = 3,
     RCDuoHoldReleaseTries = 3,
     RCDuoHoldLimitSeconds = 45,
+#endif
     /* Longer than the watchdog: by then a stuck SpringBoard is being killed. */
     RCDuoReturnWaitLimitSeconds = 75,
     RCDuoReturnWaitSliceMs = 250,
