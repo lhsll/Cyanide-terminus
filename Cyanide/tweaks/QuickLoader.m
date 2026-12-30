@@ -747,6 +747,11 @@ bool quickloader_run_js_string(NSString *jsCode) {
         context[@"rc_open"] = ^NSNumber*(NSString *process) {
             if (!quickloader_generation_is_active(runGeneration)) return @(-1);
             if (![process isKindOfClass:NSString.class] || process.length == 0) return @(-2);
+            if (remote_call_duo_session_active()) {
+                log_user("[RC-PROBE] duo session already active pid=%d (using existing)\n",
+                         remote_call_current_pid());
+                return @(0);
+            }
             if (TerminusDuoSessionUsedUp()) {
                 log_user("[RC-PROBE] duo session already used up in this Cyanide process\n");
                 return @(-4);
