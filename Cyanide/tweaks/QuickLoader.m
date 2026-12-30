@@ -8,6 +8,7 @@
 #import "RepoTweaks.h"
 #import "remote_objc.h"
 #import "../TaskRop/RemoteCall.h"
+#import "../kexploit/terminus_duo_selftest.h"
 #import "../utils/file.h"
 #import "../SettingsViewController.h"
 #import <stdio.h>
@@ -289,7 +290,6 @@ bool quickloader_repo_tweak_has_changed_script(NSString *repoURL, NSString *twea
 // Global variables for js daemon and kill switch
 // ==========================================
 static JSContext *g_quickloader_context = nil;
-static RemoteCallSession *g_ql_rc_session = nil;
 static NSObject *g_ql_rc_lock = nil;
 static NSMutableDictionary *g_quickloader_timers = nil;
 static int g_quickloader_timer_id = 0;
@@ -742,50 +742,40 @@ bool quickloader_run_js_string(NSString *jsCode) {
 
 
         // ==== RemoteCall probe bridge (Ene / Surge NE research) ====
-        // Lets a QuickLoader JS script open a RemoteCall session to an
-        // arbitrary process by name and read/write/call inside it. Only
-        // active while the JS run generation is alive.
+        // iOS 27 Terminus: named Duo session (one per Cyanide process), then
+        // the global remote_* APIs route through the Duo session.
         context[@"rc_open"] = ^NSNumber*(NSString *process) {
             if (!quickloader_generation_is_active(runGeneration)) return @(-1);
             if (![process isKindOfClass:NSString.class] || process.length == 0) return @(-2);
-            @synchronized (g_ql_rc_lock) {
-                if (g_ql_rc_session) {
-                    [g_ql_rc_session destroyRemoteCall];
-                    g_ql_rc_session = nil;
-                }
-                RemoteCallSession *s = [[RemoteCallSession alloc] initWithProcess:process useMigFilterBypass:NO];
-                if (!s) return @(-3);
-                g_ql_rc_session = s;
-                log_user("[RC-PROBE] rc_open(%s) ok pid=%d task=%#llx\n",
-                         process.UTF8String, s.pid, s.taskAddr);
+            if (TerminusDuoSessionUsedUp()) {
+                log_user("[RC-PROBE] duo session already used up in this Cyanide process\n");
+                return @(-4);
             }
-            return @(0);
+            NSString *err = nil;
+            void (^dlog)(NSString *) = ^(NSString *line) {
+                if (line.length) log_user("[RC-DUO] %s\n", line.UTF8String);
+            };
+            BOOL ok = TerminusDuoGeneralSessionStartForProcessWithLogger(process, dlog, &err);
+            log_user("[RC-PROBE] duo_open(%s) ok=%d err=%s pid=%d duo=%d\n",
+                     process.UTF8String, ok ? 1 : 0, err ? err.UTF8String : "-",
+                     remote_call_current_pid(), remote_call_duo_session_active() ? 1 : 0);
+            return ok ? @(0) : @(-3);
         };
 
         context[@"rc_close"] = ^NSNumber*(void) {
-            @synchronized (g_ql_rc_lock) {
-                if (g_ql_rc_session) {
-                    [g_ql_rc_session destroyRemoteCall];
-                    g_ql_rc_session = nil;
-                }
-            }
+            // Keep the Duo session alive: a Cyanide process gets only one.
             return @(0);
         };
 
-        context[@"rc_pid"] = ^NSNumber*(void) {
-            @synchronized (g_ql_rc_lock) {
-                return g_ql_rc_session ? @(g_ql_rc_session.pid) : @(-1);
-            }
-        };
+        context[@"rc_pid"] = ^NSNumber*(void) { return @(remote_call_current_pid()); };
+        context[@"rc_last_ok"] = ^NSNumber*(void) { return @(remote_call_last_call_ok() ? 1 : 0); };
+        context[@"rc_duo_active"] = ^NSNumber*(void) { return @(remote_call_duo_session_active() ? 1 : 0); };
 
         context[@"rc_read64"] = ^NSString*(NSString *addrHex) {
             if (!quickloader_generation_is_active(runGeneration)) return uint64_to_js(0);
             uint64_t a = strtoull([addrHex UTF8String], NULL, 16);
             uint64_t v = 0;
-            @synchronized (g_ql_rc_lock) {
-                if (!g_ql_rc_session) return uint64_to_js(0);
-                if (![g_ql_rc_session remoteRead:a to:&v size:8]) return uint64_to_js(0);
-            }
+            if (!remote_read(a, &v, 8)) return uint64_to_js(0);
             return uint64_to_js(v);
         };
 
@@ -793,10 +783,7 @@ bool quickloader_run_js_string(NSString *jsCode) {
             if (!quickloader_generation_is_active(runGeneration)) return @(0);
             uint64_t a = strtoull([addrHex UTF8String], NULL, 16);
             uint64_t v = strtoull([valHex UTF8String], NULL, 16);
-            @synchronized (g_ql_rc_lock) {
-                if (!g_ql_rc_session) return @(0);
-                return @([g_ql_rc_session remoteWrite:a from:&v size:8]);
-            }
+            return @(remote_write(a, &v, 8) ? 1 : 0);
         };
 
         context[@"rc_read"] = ^NSString*(NSString *addrHex, NSNumber *lenNum) {
@@ -805,11 +792,7 @@ bool quickloader_run_js_string(NSString *jsCode) {
             long len = [lenNum longValue];
             if (len <= 0 || len > 0x200000) return nil;
             NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)len];
-            BOOL ok = NO;
-            @synchronized (g_ql_rc_lock) {
-                if (g_ql_rc_session) ok = [g_ql_rc_session remoteRead:a to:data.mutableBytes size:(uint64_t)len];
-            }
-            if (!ok) return nil;
+            if (!remote_read(a, data.mutableBytes, (uint64_t)len)) return nil;
             const uint8_t *p = data.bytes;
             NSMutableString *out = [NSMutableString stringWithCapacity:(NSUInteger)len * 2];
             for (long i = 0; i < len; i++) [out appendFormat:@"%02x", p[i]];
@@ -829,20 +812,15 @@ bool quickloader_run_js_string(NSString *jsCode) {
                 if (sscanf(c + i * 2, "%2x", &b) != 1) return @(0);
                 p[i] = (uint8_t)b;
             }
-            @synchronized (g_ql_rc_lock) {
-                if (!g_ql_rc_session) return @(0);
-                return @([g_ql_rc_session remoteWrite:a from:data.bytes size:(uint64_t)n]);
-            }
+            return @(remote_write(a, data.bytes, (uint64_t)n) ? 1 : 0);
         };
 
         context[@"rc_write_str"] = ^NSNumber*(NSString *addrHex, NSString *str) {
             if (!quickloader_generation_is_active(runGeneration)) return @(0);
             if (![str isKindOfClass:NSString.class]) return @(0);
             uint64_t a = strtoull([addrHex UTF8String], NULL, 16);
-            @synchronized (g_ql_rc_lock) {
-                if (!g_ql_rc_session) return @(0);
-                return @([g_ql_rc_session remoteWriteString:a value:str.UTF8String]);
-            }
+            const char *c = str.UTF8String;
+            return @(remote_write(a, c, (uint64_t)strlen(c) + 1) ? 1 : 0);
         };
 
         context[@"rc_read_cstr"] = ^NSString*(NSString *addrHex, NSNumber *maxLenNum) {
@@ -851,11 +829,7 @@ bool quickloader_run_js_string(NSString *jsCode) {
             long maxLen = [maxLenNum longValue];
             if (maxLen <= 0 || maxLen > 4096) maxLen = 4096;
             NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)maxLen];
-            BOOL ok = NO;
-            @synchronized (g_ql_rc_lock) {
-                if (g_ql_rc_session) ok = [g_ql_rc_session remoteRead:a to:data.mutableBytes size:(uint64_t)maxLen];
-            }
-            if (!ok) return nil;
+            if (!remote_read(a, data.mutableBytes, (uint64_t)maxLen)) return nil;
             const char *p = data.bytes;
             size_t n = strnlen(p, (size_t)maxLen);
             return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
@@ -868,14 +842,8 @@ bool quickloader_run_js_string(NSString *jsCode) {
             NSString *fn = [args[0] toString];
             uint64_t x[8] = {0};
             for (NSUInteger i = 1; i < args.count && i <= 8; i++) x[i - 1] = js_to_uint64(args[i]);
-            uint64_t res = 0;
-            @synchronized (g_ql_rc_lock) {
-                if (!g_ql_rc_session) return uint64_to_js(0);
-                res = [g_ql_rc_session doRemoteCallStableWithTimeout:8000
-                                                        functionName:[fn UTF8String]
-                                                                  x0:x[0] x1:x[1] x2:x[2] x3:x[3]
-                                                                  x4:x[4] x5:x[5] x6:x[6] x7:x[7]];
-            }
+            uint64_t res = do_remote_call_stable(8000, [fn UTF8String],
+                                                 x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]);
             return uint64_to_js(res);
         };
 
@@ -887,15 +855,8 @@ bool quickloader_run_js_string(NSString *jsCode) {
             const char *nm = args.count > 1 ? [[args[1] toString] UTF8String] : "rc";
             uint64_t x[8] = {0};
             for (NSUInteger i = 2; i < args.count && i <= 9; i++) x[i - 2] = js_to_uint64(args[i]);
-            uint64_t res = 0;
-            @synchronized (g_ql_rc_lock) {
-                if (!g_ql_rc_session) return uint64_to_js(0);
-                res = [g_ql_rc_session doRemoteCallStableWithTimeout:8000
-                                                       functionAddress:pc
-                                                          functionName:nm
-                                                                    x0:x[0] x1:x[1] x2:x[2] x3:x[3]
-                                                                    x4:x[4] x5:x[5] x6:x[6] x7:x[7]];
-            }
+            uint64_t res = do_remote_call_stable_addr(8000, pc, nm,
+                                                      x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]);
             return uint64_to_js(res);
         };
 
