@@ -874,7 +874,7 @@ bool quickloader_run_js_string(NSString *jsCode) {
         } else {
             log_user("[JS Engine] Execution complete.\n");
         }
-    }, 15 * NSEC_PER_SEC);
+    }, 180 * NSEC_PER_SEC);
 
     if (!completed) {
         ok = false;
