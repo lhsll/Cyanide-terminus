@@ -12114,6 +12114,52 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
         springBoardPID, targetProc, targetTask, targetThread, targetTro,
         targetCtid);
 
+#if defined(ENE_DUO_TARGET_SURGE_NE_NONMAIN)
+    {
+        uint64_t scanThread = 0;
+        if (RCReadPointer(targetListHead, &scanThread, NULL,
+                          @"scan first thread")) {
+            for (unsigned scanIndex = 0;
+                 scanIndex < 16 && scanThread; ++scanIndex) {
+                uint32_t scanCtid = 0;
+                uint64_t scanAst = 0, scanCpu = 0, scanUserState = 0;
+                RCRead32(scanThread + o->thread_ctid, &scanCtid, NULL,
+                         @"scan ctid");
+                RCRead64(scanThread + o->thread_ast, &scanAst, NULL,
+                         @"scan ast");
+                RCRead64(scanThread + o->thread_machine_cpu_data, &scanCpu,
+                         NULL, @"scan cpu_data");
+                uint64_t scanPc = 0, scanLr = 0, scanSp = 0, scanX16 = 0;
+                if (RCReadPointer(scanThread + o->thread_machine_user_state,
+                                  &scanUserState, NULL, @"scan user_state") &&
+                    scanUserState) {
+                    RCDuoSavedState64 scanState;
+                    memset(&scanState, 0, sizeof(scanState));
+                    if (RCRead(scanUserState, &scanState, sizeof(scanState),
+                               NULL, @"scan saved state")) {
+                        scanPc = scanState.pc;
+                        scanLr = scanState.lr;
+                        scanSp = scanState.sp;
+                        scanX16 = scanState.x[16];
+                    }
+                }
+                RCLog(logger,
+                    @"RC DUO THREADS idx=%u%s addr=0x%016llx ctid=0x%x ast=0x%llx cpu=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x16=0x%llx",
+                    scanIndex, scanThread == targetThread ? @"*" : @"",
+                    scanThread, scanCtid, scanAst, scanCpu, scanPc, scanLr,
+                    scanSp, scanX16);
+                uint64_t scanNext = 0;
+                if (!RCReadPointer(scanThread + o->thread_task_threads,
+                                   &scanNext, NULL, @"scan next") ||
+                    scanNext == targetListHead || scanNext == scanThread) {
+                    break;
+                }
+                scanThread = scanNext;
+            }
+        }
+    }
+#endif
+
     exceptionPort = RCCreateExceptionPort(&operationError);
     if (!MACH_PORT_VALID(exceptionPort)) goto cleanup;
     // Resolving each candidate costs several restored ANE reads. One live
