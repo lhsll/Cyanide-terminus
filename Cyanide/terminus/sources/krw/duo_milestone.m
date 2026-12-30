@@ -1724,10 +1724,17 @@ static BOOL RCVerifyLiveSpringBoardIdentity(
  * passed without a check-in and SpringBoard was killed.
  */
 enum {
+#ifdef ENE_DUO_TARGET_SURGE_NE_NONMAIN
+    RCDuoHoldBudgetSeconds = 300,
+    RCDuoHoldReleaseSeconds = 3,
+    RCDuoHoldReleaseTries = 3,
+    RCDuoHoldLimitSeconds = 900,
+#else
     RCDuoHoldBudgetSeconds = 12,
     RCDuoHoldReleaseSeconds = 3,
     RCDuoHoldReleaseTries = 3,
     RCDuoHoldLimitSeconds = 45,
+#endif
     /* Longer than the watchdog: by then a stuck SpringBoard is being killed. */
     RCDuoReturnWaitLimitSeconds = 75,
     RCDuoReturnWaitSliceMs = 250,
@@ -12132,6 +12139,52 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
         springBoardPID, targetProc, targetTask, targetThread, targetTro,
         targetCtid);
 
+#if defined(ENE_DUO_TARGET_SURGE_NE_NONMAIN)
+    {
+        uint64_t scanThread = 0;
+        if (RCReadPointer(targetListHead, &scanThread, NULL,
+                          @"scan first thread")) {
+            for (unsigned scanIndex = 0;
+                 scanIndex < 16 && scanThread; ++scanIndex) {
+                uint32_t scanCtid = 0;
+                uint64_t scanAst = 0, scanCpu = 0, scanUserState = 0;
+                RCRead32(scanThread + o->thread_ctid, &scanCtid, NULL,
+                         @"scan ctid");
+                RCRead64(scanThread + o->thread_ast, &scanAst, NULL,
+                         @"scan ast");
+                RCRead64(scanThread + o->thread_machine_cpu_data, &scanCpu,
+                         NULL, @"scan cpu_data");
+                uint64_t scanPc = 0, scanLr = 0, scanSp = 0, scanX16 = 0;
+                if (RCReadPointer(scanThread + o->thread_machine_user_state,
+                                  &scanUserState, NULL, @"scan user_state") &&
+                    scanUserState) {
+                    RCDuoSavedState64 scanState;
+                    memset(&scanState, 0, sizeof(scanState));
+                    if (RCRead(scanUserState, &scanState, sizeof(scanState),
+                               NULL, @"scan saved state")) {
+                        scanPc = scanState.pc;
+                        scanLr = scanState.lr;
+                        scanSp = scanState.sp;
+                        scanX16 = scanState.x[16];
+                    }
+                }
+                RCLog(logger,
+                    @"RC DUO THREADS idx=%u%s addr=0x%016llx ctid=0x%x ast=0x%llx cpu=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x16=0x%llx",
+                    scanIndex, scanThread == targetThread ? @"*" : @"",
+                    scanThread, scanCtid, scanAst, scanCpu, scanPc, scanLr,
+                    scanSp, scanX16);
+                uint64_t scanNext = 0;
+                if (!RCReadPointer(scanThread + o->thread_task_threads,
+                                   &scanNext, NULL, @"scan next") ||
+                    scanNext == targetListHead || scanNext == scanThread) {
+                    break;
+                }
+                scanThread = scanNext;
+            }
+        }
+    }
+#endif
+
     exceptionPort = RCCreateExceptionPort(&operationError);
     if (!MACH_PORT_VALID(exceptionPort)) goto cleanup;
     // Resolving each candidate costs several restored ANE reads. One live
@@ -12323,7 +12376,12 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
     RCLog(logger, @"RC DUO INJECT ast=0x%x code=0x%016llx state=issued",
           RCASTGuard, guardCode);
 
-    if (!RCWaitException(exceptionPort, &firstException, 10000,
+#ifdef ENE_DUO_TARGET_SURGE_NE_NONMAIN
+    const mach_msg_timeout_t eneFirstGuardWaitMs = 30000;
+#else
+    const mach_msg_timeout_t eneFirstGuardWaitMs = 10000;
+#endif
+    if (!RCWaitException(exceptionPort, &firstException, eneFirstGuardWaitMs,
                          &operationError, @"SpringBoard EXC_GUARD")) {
         goto cleanup;
     }
@@ -12811,7 +12869,12 @@ static void *RCDuoGeneralThreadMain(void *argument) {
     /* Match the proven one-shot path and target the process's first/main
      * thread. The non-main second-thread target is the path that failed at
      * the post-wake trigger. */
-    BOOL ok = RCRunDuoRemoteCall(NO, NO, NO, YES, NO,
+#ifdef ENE_DUO_TARGET_SURGE_NE_NONMAIN
+    BOOL eneTargetNonMain = YES;
+#else
+    BOOL eneTargetNonMain = NO;
+#endif
+    BOOL ok = RCRunDuoRemoteCall(NO, NO, NO, YES, eneTargetNonMain,
                                  gRCDuoGeneral.targetProcessName, nil, NULL,
                                  gRCDuoGeneralLogger, &error);
 

@@ -3653,6 +3653,17 @@ static BOOL settings_ensure_springboard_remote_call_locked(void)
         const bool verboseDuo = [[NSUserDefaults standardUserDefaults]
                                  boolForKey:kSettingsVerboseLoggingEnabled];
         BOOL started = NO;
+#ifdef ENE_DUO_TARGET_SURGE_NE
+        {
+            NSString *eneTarget = @"Surge-iOS-NE";
+            log_user("[SESSION] ENE probe: opening Duo session to %s instead of SpringBoard\n",
+                     eneTarget.UTF8String);
+            started = TerminusDuoGeneralSessionStartForProcessWithLogger(eneTarget,
+                ^(NSString *line) {
+                    if (line.length) log_user("%s\n", line.UTF8String);
+                }, &duoError);
+        }
+#else
         if (verboseDuo) {
             started = TerminusDuoGeneralSessionStartWithLogger(
                 ^(NSString *line) {
@@ -3661,6 +3672,7 @@ static BOOL settings_ensure_springboard_remote_call_locked(void)
         } else {
             started = TerminusDuoGeneralSessionStart(&duoError);
         }
+#endif
         if (started) {
             g_springboard_rc_ready = 1;
             g_springboard_session_seen = 1;
@@ -7607,6 +7619,9 @@ static BOOL settings_terminus_live_pump_needed(void)
 
 static void settings_terminus_live_pump_refresh(void)
 {
+#ifdef ENE_DUO_TARGET_SURGE_NE
+    return;   // ENE probe: target is Surge NE, not SpringBoard; no live main-loop pump
+#endif
     if (!TerminusDuoLiveSessionSupported() ||
         !remote_call_duo_session_active()) return;
     static _Atomic int lastLogged = 0;
